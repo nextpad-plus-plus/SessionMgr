@@ -117,9 +117,3 @@ the upstream Windows project).
 
 Original Windows plugin © 2011, 2013–2015 Michael Foster
 (<http://mfoster.com/npp/>). macOS port © 2026 the Nextpad++ project.
-
-## Credits
-
-- Don Ho and team — Notepad++
-- Michael Foster — the original Windows SessionMgr plugin
-- The Nextpad++ team — the macOS host port
