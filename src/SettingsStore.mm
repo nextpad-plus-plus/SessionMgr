@@ -66,12 +66,24 @@ static BOOL                                 _dirty;
 static dispatch_source_t                    _pollTimer;
 static dispatch_queue_t                     _ioQueue;
 
+// Default sessions folder: <NPPM_GETPLUGINSCONFIGDIR>/SessionMgr/sessions/ with an
+// Application-Support fallback (never a hardcoded ~/.nextpad++ dot-folder).
+static NSString *sm_defaultSessionsDir(void) {
+    char buf[1024] = {0};
+    sm_npp(NPPM_GETPLUGINSCONFIGDIR, sizeof buf, (intptr_t)buf);
+    NSString *parent = (buf[0] != 0)
+        ? [NSString stringWithUTF8String:buf]
+        : [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
+              NSUserDomainMask, YES).firstObject
+              stringByAppendingPathComponent:@"Nextpad++/plugins/Config"];
+    return [parent stringByAppendingPathComponent:@"SessionMgr/sessions/"];
+}
+
 // ── Defaults ────────────────────────────────────────────────────────────────
 // Built at first load when the plist is missing. Anything not listed here
 // stays absent; cfg_getX() returns a zero-like fallback in that case.
 static NSDictionary *defaultSettings(void) {
-    NSString *defaultSessionsDir = [NSHomeDirectory()
-        stringByAppendingPathComponent:@".nextpad++/plugins/Config/SessionMgr/sessions/"];
+    NSString *defaultSessionsDir = sm_defaultSessionsDir();
     return @{
         kKeysForSettingId[kAutomaticSave]      : @YES,
         kKeysForSettingId[kAutomaticLoad]      : @NO,
@@ -338,8 +350,7 @@ BOOL cfg_isFavorite(NSString *sessionName) {
 BOOL cfg_setSessionDirectory(NSString *path) {
     if (path.length == 0) {
         // Empty resets to the default.
-        path = [NSHomeDirectory() stringByAppendingPathComponent:
-                @".nextpad++/plugins/Config/SessionMgr/sessions/"];
+        path = sm_defaultSessionsDir();
     }
     // Always store with trailing slash so concatenations are predictable.
     if (![path hasSuffix:@"/"]) path = [path stringByAppendingString:@"/"];

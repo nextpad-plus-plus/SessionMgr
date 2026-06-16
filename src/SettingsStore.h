@@ -5,7 +5,8 @@
 // without touching plist directly.
 //
 // Settings live at:
-//   ~/.nextpad++/plugins/Config/SessionMgr/settings.plist
+//   <NPPM_GETPLUGINSCONFIGDIR>/SessionMgr/settings.plist
+//   (e.g. ~/Library/Application Support/Nextpad++/plugins/Config/SessionMgr/settings.plist)
 //
 // Mutations set a dirty flag; a dispatch_source timer flushes to disk every
 // kPrefSettingsSavePoll seconds (Win plugin had the same pattern, via

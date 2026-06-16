@@ -67,7 +67,7 @@ static NSInteger normalizeIndex(SMSessionIndex si);
 static void doBackupOnStartup(void);
 
 // ── Config dir helpers ─────────────────────────────────────────────────────
-// Returns "~/.nextpad++/plugins/Config/SessionMgr/" (created if missing).
+// Returns "<NPPM_GETPLUGINSCONFIGDIR>/SessionMgr/" (created if missing).
 // The host-reported config dir from NPPM_GETPLUGINSCONFIGDIR is the parent
 // (".../plugins/Config/"); we tack on our subfolder.
 static NSString *ensureConfigDir(void) {
@@ -76,7 +76,9 @@ static NSString *ensureConfigDir(void) {
     sm_npp(NPPM_GETPLUGINSCONFIGDIR, sizeof buf, (intptr_t)buf);
     NSString *parent = (buf[0] != 0)
         ? [NSString stringWithUTF8String:buf]
-        : [NSHomeDirectory() stringByAppendingPathComponent:@".nextpad++/plugins/Config"];
+        : [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
+              NSUserDomainMask, YES).firstObject
+              stringByAppendingPathComponent:@"Nextpad++/plugins/Config"];
     NSString *dir = [parent stringByAppendingPathComponent:kPluginConfigDirName];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir
                               withIntermediateDirectories:YES
@@ -393,10 +395,17 @@ void sm_cmdLoadPrevious(void) {
 }
 
 void sm_cmdHelp(void) {
-    // README.md lives in the plugin folder. Use NSWorkspace to open it via
-    // the user's default Markdown app (or QuickLook if none).
-    NSString *plugin = [NSHomeDirectory() stringByAppendingPathComponent:
-                        @".nextpad++/plugins/SessionMgr/README.md"];
+    // README.md lives in the plugin's own folder, resolved via the host
+    // (NPPM_GETPLUGINHOMEPATH) — never a hardcoded ~/.nextpad++ dot-folder.
+    // Use NSWorkspace to open it via the user's default Markdown app (or QuickLook).
+    char hbuf[1024]; memset(hbuf, 0, sizeof hbuf);
+    sm_npp(NPPM_GETPLUGINHOMEPATH, sizeof hbuf, (intptr_t)hbuf);
+    NSString *home = (hbuf[0] != 0)
+        ? [NSString stringWithUTF8String:hbuf]
+        : [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
+              NSUserDomainMask, YES).firstObject
+              stringByAppendingPathComponent:@"Nextpad++/plugins"];
+    NSString *plugin = [home stringByAppendingPathComponent:@"SessionMgr/README.md"];
     if ([[NSFileManager defaultManager] fileExistsAtPath:plugin]) {
         [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:plugin]];
         return;

@@ -99,7 +99,7 @@
 
     self.folderField = [[NSTextField alloc] init];
     self.folderField.translatesAutoresizingMaskIntoConstraints = NO;
-    self.folderField.placeholderString = @"~/.nextpad++/plugins/Config/SessionMgr/sessions/";
+    self.folderField.placeholderString = @"~/Library/Application Support/Nextpad++/plugins/Config/SessionMgr/sessions/";
     self.folderField.delegate = self;
 
     self.folderBrowseButton = [NSButton buttonWithTitle:@"…"
