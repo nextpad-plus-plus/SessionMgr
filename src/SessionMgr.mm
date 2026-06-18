@@ -26,7 +26,7 @@
 NSString *const kPluginDisplayName   = @"Session Manager";
 NSString *const kPluginModuleName    = @"SessionMgr.dylib";
 NSString *const kPluginConfigDirName = @"SessionMgr";
-NSString *const kPluginVersion       = @"1.0.0";
+NSString *const kPluginVersion       = @"1.0.2";
 NSString *const kDefaultSessionName  = @"Default";
 
 NSString *const kDefaultCurrentMark     = @"◊"; // ◊

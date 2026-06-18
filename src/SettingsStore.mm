@@ -79,11 +79,96 @@ static NSString *sm_defaultSessionsDir(void) {
     return [parent stringByAppendingPathComponent:@"SessionMgr/sessions/"];
 }
 
+// ── Stale-path healing ──────────────────────────────────────────────────────
+// A sessions path is "stale" when it points into a previous app config tree
+// (~/.nextpad++ or ~/.notepad++). Those dot-folders were the old host config
+// location; after the host moved its config dir, a sessionDirectory absolute
+// path saved beforehand keeps SessionMgr reading/writing — and re-creating —
+// the dead folder. Detect that so we can fall back to the current default.
+static BOOL sm_pathIsStale(NSString *p) {
+    if (![p isKindOfClass:[NSString class]] || p.length == 0) return NO;
+    NSString *l = p.lowercaseString;
+    return ([l rangeOfString:@"/.nextpad++/"].location != NSNotFound ||
+            [l rangeOfString:@"/.notepad++/"].location != NSNotFound);
+}
+
+static NSString *sm_canonDir(NSString *p) {
+    NSString *s = [p stringByStandardizingPath];
+    while (s.length > 1 && [s hasSuffix:@"/"]) s = [s substringToIndex:s.length - 1];
+    return s;
+}
+
+// Pick an unused "<path>.bak" / "<path>.bak-2" … name next to `candidate`.
+static NSString *sm_uniquePath(NSString *candidate) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:candidate]) return candidate;
+    NSString *dir  = [candidate stringByDeletingLastPathComponent];
+    NSString *base = [candidate lastPathComponent];
+    for (int i = 2; i < 10000; i++) {
+        NSString *t = [dir stringByAppendingPathComponent:
+                       [NSString stringWithFormat:@"%@-%d", base, i]];
+        if (![fm fileExistsAtPath:t]) return t;
+    }
+    return candidate;
+}
+
+// One-time self-heal: if the stored sessionDirectory still points into an old
+// app config tree, copy SessionMgr's own session files into the current default
+// dir and drop the stored override (so the folder tracks the host config dir
+// from then on). Conservative by design — operates ONLY inside SessionMgr's own
+// directories, copies (never deletes the source), and backs up any existing
+// destination file before a newer copy replaces it. Idempotent: once the
+// override is cleared the path is no longer stale, so it does nothing on later
+// launches. Touches no host files. Call after readFromDisk(), before any
+// session I/O.
+static void cfg_migrateStaleSessionDir(void) {
+    id stored = _settings[kKeysForSettingId[kSessionDirectory]];
+    if (![stored isKindOfClass:[NSString class]] || !sm_pathIsStale(stored))
+        return;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *oldDir = stored;
+    NSString *newDir = sm_defaultSessionsDir();
+    NSString *ext    = cfg_getString(kSessionExtension);
+    if (ext.length == 0) ext = @".nextpad-session";
+
+    BOOL isDir = NO;
+    if (![sm_canonDir(oldDir) isEqualToString:sm_canonDir(newDir)] &&
+        [fm fileExistsAtPath:oldDir isDirectory:&isDir] && isDir) {
+
+        [fm createDirectoryAtPath:newDir withIntermediateDirectories:YES
+                       attributes:nil error:nil];
+
+        for (NSString *name in ([fm contentsOfDirectoryAtPath:oldDir error:nil] ?: @[])) {
+            if (![name hasSuffix:ext]) continue;          // only our own session files
+            NSString *src = [oldDir stringByAppendingPathComponent:name];
+            BOOL srcIsDir = NO;
+            if (![fm fileExistsAtPath:src isDirectory:&srcIsDir] || srcIsDir) continue;
+
+            NSString *dst = [newDir stringByAppendingPathComponent:name];
+            if ([fm fileExistsAtPath:dst]) {
+                if ([fm contentsEqualAtPath:src andPath:dst]) continue;  // identical → keep
+                // The stored path means the plugin was actively using oldDir, so
+                // its copy is the live one. Preserve the existing destination as
+                // a ".bak" sidecar (won't match the session extension, so it
+                // never shows up as a phantom session) before the live copy wins.
+                [fm moveItemAtPath:dst
+                            toPath:sm_uniquePath([dst stringByAppendingPathExtension:@"bak"])
+                             error:nil];
+            }
+            [fm copyItemAtPath:src toPath:dst error:nil];
+        }
+    }
+
+    // Drop the stale override so the sessions folder tracks the host config dir.
+    _settings[kKeysForSettingId[kSessionDirectory]] = @"";
+    _dirty = YES;
+}
+
 // ── Defaults ────────────────────────────────────────────────────────────────
 // Built at first load when the plist is missing. Anything not listed here
 // stays absent; cfg_getX() returns a zero-like fallback in that case.
 static NSDictionary *defaultSettings(void) {
-    NSString *defaultSessionsDir = sm_defaultSessionsDir();
     return @{
         kKeysForSettingId[kAutomaticSave]      : @YES,
         kKeysForSettingId[kAutomaticLoad]      : @NO,
@@ -97,7 +182,7 @@ static NSDictionary *defaultSettings(void) {
         kKeysForSettingId[kBackupOnStartup]    : @YES,
         kKeysForSettingId[kSessionSaveDelay]   : @3,
         kKeysForSettingId[kSettingsSavePoll]   : @2,
-        kKeysForSettingId[kSessionDirectory]   : defaultSessionsDir,
+        kKeysForSettingId[kSessionDirectory]   : @"",   // empty = track the host plugin-config dir (resolved in cfg_getString)
         kKeysForSettingId[kSessionExtension]   : @".nextpad-session",
         kKeysForSettingId[kCurrentMark]        : @9674,    // ◊
         kKeysForSettingId[kCurrentFavMark]     : @9830,    // ◆
@@ -202,6 +287,10 @@ void cfg_load(NSString *configDirPath) {
     _ioQueue = dispatch_queue_create("com.nextpad.sessionmgr.io", DISPATCH_QUEUE_SERIAL);
     _plistPath = [configDirPath stringByAppendingPathComponent:@"settings.plist"];
     readFromDisk();
+    // Heal an install whose stored sessions folder still points into a previous
+    // app config tree (~/.nextpad++ / ~/.notepad++): move our session files to
+    // the current default and drop the override. Touches only our own files.
+    cfg_migrateStaleSessionDir();
     // Make sure the sessions directory exists (lazy-created on first need).
     NSString *sesDir = cfg_getString(kSessionDirectory);
     if (sesDir.length)
@@ -254,7 +343,16 @@ NSString *cfg_getString(SettingId sid) {
     NSString *k = keyFor(sid);
     if (!k) return @"";
     id v = _settings[k];
-    return [v isKindOfClass:[NSString class]] ? v : @"";
+    NSString *s = [v isKindOfClass:[NSString class]] ? v : @"";
+    // The sessions folder always tracks the host plugin-config dir unless the
+    // user picked a real custom path. An empty value (the default) or a stale
+    // previous-app dot-folder (~/.nextpad++ / ~/.notepad++ left behind by a host
+    // config-dir migration) resolves to the current default — so the plugin
+    // never reads, writes, or re-creates the old folder. See
+    // cfg_migrateStaleSessionDir(), which moves any leftover files over.
+    if (sid == kSessionDirectory && (s.length == 0 || sm_pathIsStale(s)))
+        return sm_defaultSessionsDir();
+    return s;
 }
 
 void cfg_setBool(SettingId sid, BOOL value) {
@@ -348,24 +446,37 @@ BOOL cfg_isFavorite(NSString *sessionName) {
 
 // ── App helpers ───────────────────────────────────────────────────────────
 BOOL cfg_setSessionDirectory(NSString *path) {
-    if (path.length == 0) {
-        // Empty resets to the default.
-        path = sm_defaultSessionsDir();
+    NSString *trimmed = [(path ?: @"") stringByTrimmingCharactersInSet:
+                         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+    // Empty, or a stale previous-app dot-folder, means "use the default": store
+    // the sentinel (empty) so the sessions folder keeps tracking the host
+    // plugin-config dir instead of being pinned to an absolute path that a
+    // future host migration could strand. Still ensure the default dir exists.
+    if (trimmed.length == 0 || sm_pathIsStale(trimmed)) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:sm_defaultSessionsDir()
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        cfg_setString(kSessionDirectory, @"");
+        return YES;
     }
-    // Always store with trailing slash so concatenations are predictable.
-    if (![path hasSuffix:@"/"]) path = [path stringByAppendingString:@"/"];
+
+    // A real custom path: always store with a trailing slash so concatenations
+    // are predictable.
+    NSString *p = [trimmed hasSuffix:@"/"] ? trimmed : [trimmed stringByAppendingString:@"/"];
 
     NSError *err = nil;
-    BOOL ok = [[NSFileManager defaultManager] createDirectoryAtPath:path
+    BOOL ok = [[NSFileManager defaultManager] createDirectoryAtPath:p
                                         withIntermediateDirectories:YES
                                                          attributes:nil
                                                               error:&err];
     if (!ok) {
         NSLog(@"[SessionMgr] setSessionDirectory failed for %@: %@",
-              path, err.localizedDescription);
+              p, err.localizedDescription);
         return NO;
     }
-    cfg_setString(kSessionDirectory, path);
+    cfg_setString(kSessionDirectory, p);
     return YES;
 }
 
